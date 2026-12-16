@@ -7,7 +7,8 @@ Coordinates are whole numbers in 1e-5 degrees (about 1 m) relative to the tile's
 
 {
   "v": 1,
-  "s": [[id, unit "k"|"m", name, kind "r"|"p", [x0, y0, x1, y1, ...]], ...],   named sections
+  "s": [[id, unit "k"|"m", name, kind "r"|"p"|"l", [x0, y0, x1, y1, ...], metres?], ...],
+        named sections; metres is given only when it isn't a full 1 km / 1 mile (short pieces, loops)
   "n": [[x, y], ...],                                                         route junctions
   "e": [[a, b, metres_x10, [x, y, ...inner points]], ...]                     route pieces
 }
@@ -42,7 +43,11 @@ def cut(area_json, out_dir):
         for lon, lat in c:
             flat.extend(rel(lon, lat, k))
         p = f['properties']
-        tiles[k]['s'].append([p['id'], 'k' if p['unit'] == 'km' else 'm', p['name'], 'p' if p['kind'] == 'path' else 'r', flat])
+        entry = [p['id'], 'k' if p['unit'] == 'km' else 'm', p['name'], {'path': 'p', 'loop': 'l'}.get(p['kind'], 'r'), flat]
+        full = 1000.0 if p['unit'] == 'km' else 1609.344
+        if p['kind'] == 'loop' or abs(p.get('length_m', full) - full) > 1:
+            entry.append(round(p['length_m']))  # real length for short pieces and loops
+        tiles[k]['s'].append(entry)
     g = json.load(open(area_json.replace('.json', '-graph.json')))
     nodes = g['nodes']
     for a, b, length, inner in g['edges']:

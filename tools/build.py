@@ -7,7 +7,8 @@ How it works
 3. Join edges into long "strokes": at each junction, continue straight on (smallest
    change of direction, under 60 degrees; a simple bend always continues). This follows roads and paths the way a person would.
 4. Cut each stroke into 1,000 m and 1,609.344 m pieces from its west or south end,
-   so the same stretch always produces the same segments.
+   so the same stretch always produces the same segments. End pieces of 300 m or more
+   become short sections; shorter ones join the piece before. Closed strokes also become loops.
 5. Write GeoJSON with stable ids.
 
 Usage: python build.py input.osm.pbf output.geojson --bbox minlon,minlat,maxlon,maxlat
@@ -243,31 +244,61 @@ def name_sections(feats, places):
             f['properties']['name'] = label if len(items) == 1 else f'{label} (part {i + 1})'
 
 
+MIN_PIECE = 300.0      # end pieces this long or longer become their own short section
+LOOP_GAP = 30.0        # a stroke whose ends are this close is a loop
+LOOP_MIN, LOOP_MAX = 300.0, 6000.0
+
+
 def segments(strokes, bbox):
+    """Cover every walkable stroke:
+    - full 1 km (or 1 mile) pieces from the west/south end,
+    - the end piece left over: its own short section if it is MIN_PIECE or longer, otherwise
+      added to the last full piece (so nothing is left uncovered),
+    - strokes shorter than a full piece: one short section if MIN_PIECE or longer,
+    - closed strokes (a lake path, a park circuit): also a loop section, which may overlap others."""
     feats = []
     x0, y0, x1, y1 = bbox
+
+    def add(piece, unit, kind, name, length):
+        piece = piece.simplify(3)
+        wgs = [to_wgs.transform(x, y) for x, y in piece.coords]
+        mid = wgs[len(wgs) // 2]
+        if not (x0 <= mid[0] <= x1 and y0 <= mid[1] <= y1):
+            return
+        if kind != 'loop' and abs(length - LENGTHS[unit]) < 1:
+            # Full pieces keep the id format they always had, so times and names carry over.
+            key = f"{unit}:{wgs[0][0]:.5f},{wgs[0][1]:.5f}:{wgs[-1][0]:.5f},{wgs[-1][1]:.5f}"
+        else:
+            tag = 'lp' if kind == 'loop' else unit
+            key = f"{tag}:{unit}:{wgs[0][0]:.5f},{wgs[0][1]:.5f}:{wgs[len(wgs) // 2][0]:.5f}:{wgs[-1][0]:.5f},{wgs[-1][1]:.5f}:{round(length)}"
+        sid = hashlib.sha1(key.encode()).hexdigest()[:12]
+        fid = f'{unit}-{"l" if kind == "loop" else ""}{sid}'
+        feats.append({
+            'type': 'Feature',
+            'id': fid,
+            'properties': {'id': fid, 'unit': unit, 'name': name, 'kind': kind, 'length_m': round(length, 1)},
+            'geometry': {'type': 'LineString', 'coordinates': [[round(a, 5), round(b, 5)] for a, b in wgs]},
+        })
+
     for coords, name, kind in strokes:
         line = LineString(coords)
-        # Cut from the west (or south) end so results are the same whichever way it was traced.
         if (coords[0][0], coords[0][1]) > (coords[-1][0], coords[-1][1]):
             line = LineString(list(reversed(coords)))
+        L = line.length
+        label = name or ('Footpath' if kind == 'path' else 'Unnamed road')
+        closed = math.dist(coords[0], coords[-1]) <= LOOP_GAP
         for unit, step in LENGTHS.items():
-            n = int(line.length // step)
-            for k in range(n):
-                piece = substring(line, k * step, (k + 1) * step).simplify(3)
-                wgs = [to_wgs.transform(x, y) for x, y in piece.coords]
-                mid = wgs[len(wgs) // 2]
-                if not (x0 <= mid[0] <= x1 and y0 <= mid[1] <= y1):
-                    continue
-                key = f"{unit}:{wgs[0][0]:.5f},{wgs[0][1]:.5f}:{wgs[-1][0]:.5f},{wgs[-1][1]:.5f}"
-                sid = hashlib.sha1(key.encode()).hexdigest()[:12]
-                label = name or ('Footpath' if kind == 'path' else 'Unnamed road')
-                feats.append({
-                    'type': 'Feature',
-                    'id': f'{unit}-{sid}',
-                    'properties': {'id': f'{unit}-{sid}', 'unit': unit, 'name': label, 'kind': kind, 'length_m': round(step, 1)},
-                    'geometry': {'type': 'LineString', 'coordinates': [[round(a, 5), round(b, 5)] for a, b in wgs]},
-                })
+            n = int(L // step)
+            rest = L - n * step
+            cuts = [(k * step, (k + 1) * step) for k in range(n)]
+            if cuts and 0 < rest < MIN_PIECE:
+                cuts[-1] = (cuts[-1][0], L)          # stretch the last piece to the end
+            elif rest >= MIN_PIECE:
+                cuts.append((n * step, L))           # short end piece of its own
+            for s0, s1 in cuts:
+                add(substring(line, s0, s1), unit, kind, label, s1 - s0)
+            if closed and LOOP_MIN <= L <= LOOP_MAX:
+                add(line, unit, 'loop', f'{label} loop', L)
     return feats
 
 
