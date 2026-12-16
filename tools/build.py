@@ -27,6 +27,8 @@ WALKABLE = {
 }
 PATHS = {'footway', 'path', 'track', 'bridleway', 'cycleway', 'steps', 'pedestrian'}
 LENGTHS = {'km': 1000.0, 'mi': 1609.344}
+# Places used to name sections, smallest (most local) first.
+PLACE_RANK = {'neighbourhood': 0, 'quarter': 0, 'suburb': 1, 'hamlet': 1, 'village': 2, 'town': 3, 'city': 4}
 MAX_TURN = 60.0
 CORNER_TURN = 110.0
 
@@ -55,6 +57,16 @@ class Ways(osmium.SimpleHandler):
         super().__init__()
         self.bbox = bbox
         self.ways = []  # (way_id, [(node_id, lon, lat)], tags)
+        self.places = []  # (lon, lat, name, rank) towns, villages, suburbs: used to name sections
+
+    def node(self, n):
+        t = n.tags
+        kind = t.get('place')
+        if kind in PLACE_RANK and t.get('name'):
+            try:
+                self.places.append((n.location.lon, n.location.lat, t.get('name'), PLACE_RANK[kind]))
+            except osmium.InvalidLocationError:
+                pass
 
     def way(self, w):
         t = w.tags
@@ -186,7 +198,49 @@ def build(pbf, bbox):
         if len(coords) > 1:
             name = max(names.items(), key=lambda kv: kv[1])[0]
             strokes.append((coords, name, max(kinds.items(), key=lambda kv: kv[1])[0]))
-    return strokes, xy
+    return strokes, xy, h.places
+
+
+def nearest_place(lon, lat, grid, cell=0.05):
+    # Closest named place within about 4 km, preferring local names (suburb, village) when they are close.
+    best, best_score = None, None
+    cx, cy = int(lon // cell), int(lat // cell)
+    for dx in (-1, 0, 1):
+        for dy in (-1, 0, 1):
+            for plon, plat, name, rank in grid.get((cx + dx, cy + dy), ()):
+                d = math.hypot((plon - lon) * math.cos(math.radians(lat)), plat - lat) * 111.0  # km
+                if d > 4:
+                    continue
+                score = d + rank * 0.6
+                if best_score is None or score < best_score:
+                    best, best_score = name, score
+    return best
+
+
+def name_sections(feats, places):
+    """Gives every section its own starting name, e.g. "King Street, Maidstone (part 2)" or
+    "Footpath near Boxley". Members can rename a section once they are its Path Champion."""
+    grid = defaultdict(list)
+    for p in places:
+        grid[(int(p[0] // 0.05), int(p[1] // 0.05))].append(p)
+    groups = defaultdict(list)
+    for f in feats:
+        c = f['geometry']['coordinates']
+        mid = c[len(c) // 2]
+        pr = f['properties']
+        area = nearest_place(mid[0], mid[1], grid)
+        base = pr['name']
+        unnamed = base in ('Footpath', 'Unnamed road')
+        if unnamed:
+            label = ('Footpath' if pr['kind'] == 'path' else 'Lane') + (f' near {area}' if area else '')
+        else:
+            label = f'{base}, {area}' if area and area.lower() not in base.lower() else base
+        pr['area'] = area or ''
+        groups[(pr['unit'], label)].append((mid[0], mid[1], f))
+    for (unit, label), items in groups.items():
+        items.sort(key=lambda x: (round(x[0], 3), x[1]))
+        for i, (_, _, f) in enumerate(items):
+            f['properties']['name'] = label if len(items) == 1 else f'{label} (part {i + 1})'
 
 
 def segments(strokes, bbox):
@@ -228,10 +282,11 @@ if __name__ == '__main__':
     else:
         bbox = tuple(float(v) for v in a.bbox.split(','))
     print(f'projection=EPSG:{use_projection(bbox)}', file=sys.stderr)
-    st, xy = build(a.pbf, bbox)
+    st, xy, places = build(a.pbf, bbox)
     lens = sorted((LineString(c).length for c, _, _ in st), reverse=True)
     print(f'network_km={sum(lens)/1000:.0f} strokes_over_1km={sum(1 for l in lens if l>=1000)} km_in_long_strokes={sum(l for l in lens if l>=1000)/1000:.0f} median_stroke_m={lens[len(lens)//2]:.0f}', file=sys.stderr)
     fs = segments(st, bbox)
+    name_sections(fs, places)
     import os; os.makedirs(os.path.dirname(a.out) or '.', exist_ok=True)
     json.dump({'type': 'FeatureCollection', 'features': fs}, open(a.out, 'w'), separators=(',', ':'))
     # The whole walkable network as faint background lines, so the map reads as streets
