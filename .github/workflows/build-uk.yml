@@ -86,8 +86,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: 'tiles-${{ matrix.name }}', path: 'tiles-${{ matrix.name }}', retention-days: 3 }
   publish:
+    # Only when every area built, so the live map never loses an area. If some fail (usually
+    # Geofabrik download limits), run "Finish UK map" with their names and this run's id.
     needs: area
-    if: always()
     runs-on: ubuntu-latest
     environment: { name: github-pages, url: '${{ steps.deploy.outputs.page_url }}' }
     steps:
