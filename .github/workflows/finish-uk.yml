@@ -5,8 +5,9 @@ name: Finish UK map
 on:
   workflow_dispatch:
     inputs:
-      names: { description: 'Space-separated area names to build', required: true }
-      base_run: { description: 'Run id holding the other areas tiles-* artifacts', required: true }
+      names: { description: 'Space-separated area names to build (can be blank)', required: false, default: '' }
+      base_run: { description: 'Run ids (space-separated) holding the other areas tiles-* artifacts', required: true }
+      keep_live: { description: 'Keep live tiles in this tile box "x0 y0 x1 y1" (for an area that cannot be downloaded)', required: false, default: '' }
 permissions: { contents: read, pages: write, id-token: write, actions: read }
 concurrency: { group: pages, cancel-in-progress: false }
 jobs:
@@ -26,6 +27,7 @@ jobs:
           PY
   area:
     needs: plan
+    if: inputs.names != ''
     runs-on: ubuntu-latest
     strategy: { fail-fast: false, max-parallel: 2, matrix: '${{ fromJson(needs.plan.outputs.matrix) }}' }
     steps:
@@ -45,6 +47,7 @@ jobs:
         with: { name: 'tiles-${{ matrix.name }}', path: 'tiles-${{ matrix.name }}', retention-days: 3 }
   publish:
     needs: area
+    if: always() && (needs.area.result == 'success' || needs.area.result == 'skipped')
     runs-on: ubuntu-latest
     environment: { name: github-pages, url: '${{ steps.deploy.outputs.page_url }}' }
     steps:
@@ -61,6 +64,15 @@ jobs:
             done
           done
           echo "areas: $(ls parts | wc -l)"
+      - name: Keep live tiles for an area that could not be rebuilt
+        if: inputs.keep_live != ''
+        run: |
+          read x0 y0 x1 y1 <<< "${{ inputs.keep_live }}"
+          mkdir -p parts/0-live
+          curl -sSf https://outdofitness.github.io/outdo-map/tiles/index.json -o live-index.json
+          python3 -c "import json,sys; x0,y0,x1,y1=map(int,sys.argv[1:]); [print(f'{x}_{y}') for x,y,_ in json.load(open('live-index.json'))['tiles'] if x0<=x<=x1 and y0<=y<=y1]" $x0 $y0 $x1 $y1 > keep.txt
+          while read t; do curl -sSf "https://outdofitness.github.io/outdo-map/tiles/$t.json" -o "parts/0-live/$t.json"; done < keep.txt
+          echo "kept $(ls parts/0-live | wc -l) live tiles"
       - name: Merge tiles
         run: |
           python tools/tile.py merge site/tiles parts/*
