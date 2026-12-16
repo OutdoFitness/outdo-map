@@ -202,6 +202,50 @@ def build(pbf, bbox):
     return strokes, xy, h.places
 
 
+def join_short(strokes, short=300.0):
+    """Park paths and back lanes often end up as many short strokes (most under 100 m) because
+    every junction can end one. Join each short stroke end to end with a neighbour that ends at
+    the same point, so these little paths build up into sections too."""
+    items = {i: (list(c), n, k) for i, (c, n, k) in enumerate(strokes)}
+    key = lambda pt: (round(pt[0], 1), round(pt[1], 1))
+    ends = defaultdict(set)
+    for i, (c, _, _) in items.items():
+        ends[key(c[0])].add(i); ends[key(c[-1])].add(i)
+    length = lambda c: LineString(c).length
+    nxt = len(items)
+    changed = True
+    while changed:
+        changed = False
+        for i in sorted(items, key=lambda j: length(items[j][0])):
+            if i not in items:
+                continue
+            c, n, k = items[i]
+            if length(c) >= short:
+                continue
+            best = None
+            for end_pt in (c[0], c[-1]):
+                for j in ends[key(end_pt)]:
+                    if j != i and j in items and (best is None or length(items[j][0]) < length(items[best[0]][0])):
+                        best = (j, end_pt)
+            if not best:
+                continue
+            j, pt = best
+            cj, nj, kj = items[j]
+            a = c if key(c[-1]) == key(pt) else list(reversed(c))
+            b = cj if key(cj[0]) == key(pt) else list(reversed(cj))
+            merged = a + b[1:]
+            for x, cx in ((i, c), (j, cj)):
+                ends[key(cx[0])].discard(x); ends[key(cx[-1])].discard(x)
+                del items[x]
+            # keep the name and kind of the longer piece
+            name, kind = (nj, kj) if length(cj) >= length(c) else (n, k)
+            items[nxt] = (merged, name, kind)
+            ends[key(merged[0])].add(nxt); ends[key(merged[-1])].add(nxt)
+            nxt += 1
+            changed = True
+    return list(items.values())
+
+
 def nearest_place(lon, lat, grid, cell=0.05):
     # Closest named place within about 4 km, preferring local names (suburb, village) when they are close.
     best, best_score = None, None
@@ -314,6 +358,9 @@ if __name__ == '__main__':
         bbox = tuple(float(v) for v in a.bbox.split(','))
     print(f'projection=EPSG:{use_projection(bbox)}', file=sys.stderr)
     st, xy, places = build(a.pbf, bbox)
+    before = len(st)
+    st = join_short(st)
+    print(f'short_strokes_joined={before - len(st)}', file=sys.stderr)
     lens = sorted((LineString(c).length for c, _, _ in st), reverse=True)
     print(f'network_km={sum(lens)/1000:.0f} strokes_over_1km={sum(1 for l in lens if l>=1000)} km_in_long_strokes={sum(l for l in lens if l>=1000)/1000:.0f} median_stroke_m={lens[len(lens)//2]:.0f}', file=sys.stderr)
     fs = segments(st, bbox)
@@ -352,3 +399,7 @@ if __name__ == '__main__':
     print(f'graph_nodes={len(nodes)} graph_edges={len(gedges)}', file=sys.stderr)
     km = sum(1 for f in fs if f['properties']['unit'] == 'km'); mi = len(fs) - km
     print(f'strokes={len(st)} km_segments={km} mile_segments={mi} bytes={len(json.dumps(fs))}', file=sys.stderr)
+    net_km = sum(LineString(c).length for c, _, _ in st) / 1000
+    cov_km = sum(f['properties']['length_m'] for f in fs if f['properties']['unit'] == 'km' and f['properties']['kind'] != 'loop') / 1000
+    loops = sum(1 for f in fs if f['properties']['unit'] == 'km' and f['properties']['kind'] == 'loop')
+    print(f'coverage_km={cov_km:.0f} of network_km={net_km:.0f} ({100 * cov_km / max(net_km, 1):.0f}%) loops={loops}', file=sys.stderr)
