@@ -289,6 +289,7 @@ def name_sections(feats, places):
 
 
 MIN_PIECE = 300.0      # end pieces this long or longer become their own short section
+MIN_ALONE = 150.0      # a whole road or path this long or longer is a section even if short
 LOOP_GAP = 30.0        # a stroke whose ends are this close is a loop
 LOOP_MIN, LOOP_MAX = 300.0, 6000.0
 
@@ -337,8 +338,8 @@ def segments(strokes, bbox):
             cuts = [(k * step, (k + 1) * step) for k in range(n)]
             if cuts and 0 < rest < MIN_PIECE:
                 cuts[-1] = (cuts[-1][0], L)          # stretch the last piece to the end
-            elif rest >= MIN_PIECE:
-                cuts.append((n * step, L))           # short end piece of its own
+            elif rest >= (MIN_PIECE if n else MIN_ALONE):
+                cuts.append((n * step, L))           # short end piece, or a short path on its own
             for s0, s1 in cuts:
                 add(substring(line, s0, s1), unit, kind, label, s1 - s0)
             if closed and LOOP_MIN <= L <= LOOP_MAX:
@@ -402,4 +403,6 @@ if __name__ == '__main__':
     net_km = sum(LineString(c).length for c, _, _ in st) / 1000
     cov_km = sum(f['properties']['length_m'] for f in fs if f['properties']['unit'] == 'km' and f['properties']['kind'] != 'loop') / 1000
     loops = sum(1 for f in fs if f['properties']['unit'] == 'km' and f['properties']['kind'] == 'loop')
+    left = [LineString(c).length for c, _, _ in st if LineString(c).length < MIN_ALONE]
+    print(f'uncovered_short_strokes={len(left)} km={sum(left) / 1000:.0f} under_50m_km={sum(x for x in left if x < 50) / 1000:.0f}', file=sys.stderr)
     print(f'coverage_km={cov_km:.0f} of network_km={net_km:.0f} ({100 * cov_km / max(net_km, 1):.0f}%) loops={loops}', file=sys.stderr)
