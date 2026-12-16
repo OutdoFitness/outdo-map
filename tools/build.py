@@ -6,9 +6,12 @@ How it works
 2. Split ways into edges at junctions.
 3. Join edges into long "strokes": at each junction, continue straight on (smallest
    change of direction, under 60 degrees; a simple bend always continues). This follows roads and paths the way a person would.
-4. Cut each stroke into 1,000 m and 1,609.344 m pieces from its west or south end,
-   so the same stretch always produces the same segments. End pieces of 300 m or more
-   become short sections; shorter ones join the piece before. Closed strokes also become loops.
+4. Cut each stroke into sections of about 1 km and 1 mile from its west or south end, ending
+   at junctions (0.8 to 1.3 x the length), so the same stretch always produces the same
+   sections and walkers who turn at a junction complete them. End pieces of 300 m or more
+   become short sections; shorter ones join the section before. Closed strokes also become loops.
+5. Paths: every stroke is a named path; every junction-to-junction piece (graph edge) belongs
+   to one path, so every metre walked can be credited to a path.
 5. Write GeoJSON with stable ids.
 
 Usage: python build.py input.osm.pbf output.geojson --bbox minlon,minlat,maxlon,maxlat
@@ -182,13 +185,14 @@ def build(pbf, bbox):
             e, end = ne, ('b' if nend == 'a' else 'a')
             guard += 1
         # now walk forwards from edge e, entering at `end`
-        coords, names, kinds = [], defaultdict(float), defaultdict(float)
+        coords, names, kinds, parts = [], defaultdict(float), defaultdict(float), []
         cur, entry = e, end
         while cur not in seen:
             seen.add(cur)
             c = xy[cur]['xy'] if entry == 'a' else list(reversed(xy[cur]['xy']))
             coords.extend(c if not coords else c[1:])
             L = LineString(xy[cur]['xy']).length
+            parts.append((cur, L))
             names[xy[cur]['tags']['name']] += L
             kinds['path' if xy[cur]['tags']['highway'] in PATHS else 'road'] += L
             exit_end = 'b' if entry == 'a' else 'a'
@@ -198,7 +202,7 @@ def build(pbf, bbox):
             entry = nend
         if len(coords) > 1:
             name = max(names.items(), key=lambda kv: kv[1])[0]
-            strokes.append((coords, name, max(kinds.items(), key=lambda kv: kv[1])[0]))
+            strokes.append((coords, name, max(kinds.items(), key=lambda kv: kv[1])[0], parts))
     return strokes, xy, h.places
 
 
@@ -206,45 +210,47 @@ def join_short(strokes, short=300.0):
     """Park paths and back lanes often end up as many short strokes (most under 100 m) because
     every junction can end one. Join each short stroke end to end with a neighbour that ends at
     the same point, so these little paths build up into sections too."""
-    items = {i: (list(c), n, k) for i, (c, n, k) in enumerate(strokes)}
+    items = {i: (list(c), n, k, list(e)) for i, (c, n, k, e) in enumerate(strokes)}
     key = lambda pt: (round(pt[0], 1), round(pt[1], 1))
     ends = defaultdict(set)
-    for i, (c, _, _) in items.items():
-        ends[key(c[0])].add(i); ends[key(c[-1])].add(i)
-    length = lambda c: LineString(c).length
+    for i, it in items.items():
+        ends[key(it[0][0])].add(i); ends[key(it[0][-1])].add(i)
+    lens = {i: sum(L for _, L in it[3]) for i, it in items.items()}
     nxt = len(items)
     changed = True
     while changed:
         changed = False
-        for i in sorted(items, key=lambda j: length(items[j][0])):
-            if i not in items:
+        for i in sorted(items, key=lambda j: lens[j]):
+            if i not in items or lens[i] >= short:
                 continue
-            c, n, k = items[i]
-            if length(c) >= short:
-                continue
+            c, n, k, e = items[i]
             best = None
             for end_pt in (c[0], c[-1]):
                 for j in ends[key(end_pt)]:
-                    if j != i and j in items and (best is None or length(items[j][0]) < length(items[best[0]][0])):
+                    if j != i and j in items and (best is None or lens[j] < lens[best[0]]):
                         best = (j, end_pt)
             if not best:
                 continue
             j, pt = best
-            cj, nj, kj = items[j]
-            a = c if key(c[-1]) == key(pt) else list(reversed(c))
-            b = cj if key(cj[0]) == key(pt) else list(reversed(cj))
-            merged = a + b[1:]
+            cj, nj, kj, ej = items[j]
+            if key(c[-1]) == key(pt):
+                a, ea = c, e
+            else:
+                a, ea = list(reversed(c)), list(reversed(e))
+            if key(cj[0]) == key(pt):
+                b, eb = cj, ej
+            else:
+                b, eb = list(reversed(cj)), list(reversed(ej))
             for x, cx in ((i, c), (j, cj)):
                 ends[key(cx[0])].discard(x); ends[key(cx[-1])].discard(x)
                 del items[x]
-            # keep the name and kind of the longer piece
-            name, kind = (nj, kj) if length(cj) >= length(c) else (n, k)
-            items[nxt] = (merged, name, kind)
-            ends[key(merged[0])].add(nxt); ends[key(merged[-1])].add(nxt)
+            name, kind = (nj, kj) if lens[j] >= lens[i] else (n, k)
+            items[nxt] = (a + b[1:], name, kind, ea + eb)
+            lens[nxt] = lens[i] + lens[j]
+            ends[key(a[0])].add(nxt); ends[key(b[-1])].add(nxt)
             nxt += 1
             changed = True
     return list(items.values())
-
 
 def nearest_place(lon, lat, grid, cell=0.05):
     # Closest named place within about 4 km, preferring local names (suburb, village) when they are close.
@@ -294,13 +300,31 @@ LOOP_GAP = 30.0        # a stroke whose ends are this close is a loop
 LOOP_MIN, LOOP_MAX = 300.0, 6000.0
 
 
+def cut_points(L, junctions, step, has_junction_cuts=True):
+    """Where to cut a stroke of length L into sections of about `step`, ending at junctions.
+    A section runs 0.8 to 1.3 x step and stops at the junction nearest to step; only where there
+    is no junction in that window (a long country lane) is it cut part-way along."""
+    lo, hi = 0.8 * step, 1.3 * step
+    pos = sorted(set(round(p, 1) for p in junctions if 0 < p < L))
+    start, pieces = 0.0, []
+    while L - start > hi:
+        cand = [p for p in pos if start + lo <= p <= start + hi]
+        end = min(cand, key=lambda p: abs(p - (start + step))) if cand else start + step
+        pieces.append((start, end))
+        start = end
+    rest = L - start
+    if rest >= lo:
+        pieces.append((start, L))
+    elif pieces and rest < MIN_PIECE:
+        pieces[-1] = (pieces[-1][0], L)           # short tail joins the section before
+    elif rest >= (MIN_PIECE if pieces else MIN_ALONE):
+        pieces.append((start, L))                 # short end piece, or a short path on its own
+    return pieces
+
+
 def segments(strokes, bbox):
-    """Cover every walkable stroke:
-    - full 1 km (or 1 mile) pieces from the west/south end,
-    - the end piece left over: its own short section if it is MIN_PIECE or longer, otherwise
-      added to the last full piece (so nothing is left uncovered),
-    - strokes shorter than a full piece: one short section if MIN_PIECE or longer,
-    - closed strokes (a lake path, a park circuit): also a loop section, which may overlap others."""
+    """Cover every walkable stroke with sections built from whole junction-to-junction pieces
+    (about 1 km or 1 mile each), plus loops for closed circuits (which may overlap)."""
     feats = []
     x0, y0, x1, y1 = bbox
 
@@ -310,12 +334,8 @@ def segments(strokes, bbox):
         mid = wgs[len(wgs) // 2]
         if not (x0 <= mid[0] <= x1 and y0 <= mid[1] <= y1):
             return
-        if kind != 'loop' and abs(length - LENGTHS[unit]) < 1:
-            # Full pieces keep the id format they always had, so times and names carry over.
-            key = f"{unit}:{wgs[0][0]:.5f},{wgs[0][1]:.5f}:{wgs[-1][0]:.5f},{wgs[-1][1]:.5f}"
-        else:
-            tag = 'lp' if kind == 'loop' else unit
-            key = f"{tag}:{unit}:{wgs[0][0]:.5f},{wgs[0][1]:.5f}:{wgs[len(wgs) // 2][0]:.5f}:{wgs[-1][0]:.5f},{wgs[-1][1]:.5f}:{round(length)}"
+        tag = 'lp' if kind == 'loop' else unit
+        key = f"{tag}:{unit}:{wgs[0][0]:.5f},{wgs[0][1]:.5f}:{wgs[len(wgs) // 2][0]:.5f}:{wgs[-1][0]:.5f},{wgs[-1][1]:.5f}:{round(length)}"
         sid = hashlib.sha1(key.encode()).hexdigest()[:12]
         fid = f'{unit}-{"l" if kind == "loop" else ""}{sid}'
         feats.append({
@@ -325,26 +345,40 @@ def segments(strokes, bbox):
             'geometry': {'type': 'LineString', 'coordinates': [[round(a, 5), round(b, 5)] for a, b in wgs]},
         })
 
-    for coords, name, kind in strokes:
+    for coords, name, kind, edges in strokes:
         line = LineString(coords)
-        if (coords[0][0], coords[0][1]) > (coords[-1][0], coords[-1][1]):
-            line = LineString(list(reversed(coords)))
         L = line.length
+        # junction positions along the stroke, measured from its first point
+        junc, acc = [], 0.0
+        for _, el in edges:
+            acc += el
+            junc.append(acc * L / max(sum(e for _, e in edges), 1e-9))
+        if (coords[0][0], coords[0][1]) > (coords[-1][0], coords[-1][1]):
+            # Cut from the west (or south) end so results are the same whichever way it was traced.
+            line = LineString(list(reversed(coords)))
+            junc = [L - p for p in junc]
         label = name or ('Footpath' if kind == 'path' else 'Unnamed road')
         closed = math.dist(coords[0], coords[-1]) <= LOOP_GAP
         for unit, step in LENGTHS.items():
-            n = int(L // step)
-            rest = L - n * step
-            cuts = [(k * step, (k + 1) * step) for k in range(n)]
-            if cuts and 0 < rest < MIN_PIECE:
-                cuts[-1] = (cuts[-1][0], L)          # stretch the last piece to the end
-            elif rest >= (MIN_PIECE if n else MIN_ALONE):
-                cuts.append((n * step, L))           # short end piece, or a short path on its own
-            for s0, s1 in cuts:
+            for s0, s1 in cut_points(L, junc, step):
                 add(substring(line, s0, s1), unit, kind, label, s1 - s0)
             if closed and LOOP_MIN <= L <= LOOP_MAX:
                 add(line, unit, 'loop', f'{label} loop', L)
     return feats
+
+
+def name_paths(strokes, places):
+    """One named path per stroke (a street or footpath followed through its junctions), e.g.
+    "Church Lane, Waltham". Every junction-to-junction piece belongs to exactly one path."""
+    feats = []
+    for i, (coords, name, kind, edges) in enumerate(strokes):
+        mid = to_wgs.transform(*coords[len(coords) // 2])
+        a = to_wgs.transform(*coords[0]); b = to_wgs.transform(*coords[-1])
+        pid = 'p-' + hashlib.sha1(f'{a[0]:.5f},{a[1]:.5f}:{b[0]:.5f},{b[1]:.5f}:{name}'.encode()).hexdigest()[:12]
+        feats.append({'geometry': {'coordinates': [mid]}, 'properties': {'id': pid, 'unit': 'path', 'kind': kind,
+                      'name': name or ('Footpath' if kind == 'path' else 'Unnamed road')}})
+    name_sections(feats, places)
+    return [(f['properties']['id'], f['properties']['name'], 'p' if f['properties']['kind'] == 'path' else 'r') for f in feats]
 
 
 if __name__ == '__main__':
@@ -362,7 +396,7 @@ if __name__ == '__main__':
     before = len(st)
     st = join_short(st)
     print(f'short_strokes_joined={before - len(st)}', file=sys.stderr)
-    lens = sorted((LineString(c).length for c, _, _ in st), reverse=True)
+    lens = sorted((LineString(c).length for c, _, _, _ in st), reverse=True)
     print(f'network_km={sum(lens)/1000:.0f} strokes_over_1km={sum(1 for l in lens if l>=1000)} km_in_long_strokes={sum(l for l in lens if l>=1000)/1000:.0f} median_stroke_m={lens[len(lens)//2]:.0f}', file=sys.stderr)
     fs = segments(st, bbox)
     name_sections(fs, places)
@@ -371,7 +405,7 @@ if __name__ == '__main__':
     # The whole walkable network as faint background lines, so the map reads as streets
     # even where map tiles can't load (and shows which streets have no segment yet).
     net = []
-    for coords, name, kind in st:
+    for coords, name, kind, _ in st:
         line = LineString(coords).simplify(5)
         if line.length < 30:
             continue
@@ -380,6 +414,11 @@ if __name__ == '__main__':
     json.dump({'type': 'FeatureCollection', 'features': net}, open(a.out.replace('.json', '-network.json'), 'w'), separators=(',', ':'))
     # Routing graph for the course builder: every street and path piece between junctions,
     # with junctions shared, so routes can be found. nodes = [lon, lat]; edges = [a, b, metres, inner points].
+    paths = name_paths(st, places)
+    edge_path = {}
+    for pi, (_, _, _, edges) in enumerate(st):
+        for ei, _ in edges:
+            edge_path[ei] = pi
     node_ix, nodes, gedges = {}, [], []
     def nix(osm_id, x, y):
         if osm_id not in node_ix:
@@ -387,7 +426,7 @@ if __name__ == '__main__':
             node_ix[osm_id] = len(nodes)
             nodes.append([round(lon, 6), round(lat, 6)])
         return node_ix[osm_id]
-    for e in xy:
+    for ei, e in enumerate(xy):
         line = LineString(e['xy'])
         if line.length < 1:
             continue
@@ -395,14 +434,14 @@ if __name__ == '__main__':
         if a_i == b_i:
             continue
         inner = [[round(lon, 5), round(lat, 5)] for lon, lat in (to_wgs.transform(px, py) for px, py in list(line.simplify(3).coords)[1:-1])]
-        gedges.append([a_i, b_i, round(line.length, 1), inner])
-    json.dump({'nodes': nodes, 'edges': gedges}, open(a.out.replace('.json', '-graph.json'), 'w'), separators=(',', ':'))
+        gedges.append([a_i, b_i, round(line.length, 1), inner, edge_path.get(ei, -1)])
+    json.dump({'nodes': nodes, 'edges': gedges, 'paths': paths}, open(a.out.replace('.json', '-graph.json'), 'w'), separators=(',', ':'))
     print(f'graph_nodes={len(nodes)} graph_edges={len(gedges)}', file=sys.stderr)
     km = sum(1 for f in fs if f['properties']['unit'] == 'km'); mi = len(fs) - km
     print(f'strokes={len(st)} km_segments={km} mile_segments={mi} bytes={len(json.dumps(fs))}', file=sys.stderr)
-    net_km = sum(LineString(c).length for c, _, _ in st) / 1000
+    net_km = sum(LineString(c).length for c, _, _, _ in st) / 1000
     cov_km = sum(f['properties']['length_m'] for f in fs if f['properties']['unit'] == 'km' and f['properties']['kind'] != 'loop') / 1000
     loops = sum(1 for f in fs if f['properties']['unit'] == 'km' and f['properties']['kind'] == 'loop')
-    left = [LineString(c).length for c, _, _ in st if LineString(c).length < MIN_ALONE]
+    left = [LineString(c).length for c, _, _, _ in st if LineString(c).length < MIN_ALONE]
     print(f'uncovered_short_strokes={len(left)} km={sum(left) / 1000:.0f} under_50m_km={sum(x for x in left if x < 50) / 1000:.0f}', file=sys.stderr)
     print(f'coverage_km={cov_km:.0f} of network_km={net_km:.0f} ({100 * cov_km / max(net_km, 1):.0f}%) loops={loops}', file=sys.stderr)
