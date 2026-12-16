@@ -1,0 +1,40 @@
+name: Publish UK map
+# Merges the area tiles from one or more earlier build runs and publishes them on GitHub Pages.
+on:
+  workflow_dispatch:
+    inputs:
+      run_ids: { description: 'Space-separated run ids holding tiles-* artifacts (later ids win)', required: true }
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+  actions: read
+concurrency: { group: pages, cancel-in-progress: false }
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: { name: github-pages, url: '${{ steps.deploy.outputs.page_url }}' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Download area tiles
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          mkdir -p parts
+          for id in ${{ inputs.run_ids }}; do
+            for a in $(gh api "repos/${{ github.repository }}/actions/runs/$id/artifacts?per_page=100" --jq '.artifacts[]|select(.name|startswith("tiles-"))|.name'); do
+              rm -rf "parts/$a"; gh run download "$id" -R "${{ github.repository }}" -n "$a" -D "parts/$a"
+            done
+          done
+          ls parts | wc -l; ls parts
+      - name: Merge tiles
+        run: |
+          python tools/tile.py merge site/tiles parts/*
+          cp README.md site/ 2>/dev/null || true
+          echo '<!doctype html><title>Outdo map data</title><p>Map sections and route network for the Outdo app, built from OpenStreetMap data, (c) OpenStreetMap contributors, ODbL.</p>' > site/index.html
+          du -sh site; ls site/tiles | wc -l
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: site }
+      - id: deploy
+        uses: actions/deploy-pages@v4

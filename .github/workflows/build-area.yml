@@ -1,0 +1,29 @@
+name: Build one map area
+# Rebuilds a single area (for example one whose download failed) so it can be published
+# together with the rest using "Publish UK map".
+on:
+  workflow_dispatch:
+    inputs:
+      name: { description: 'Area name, e.g. kent', required: true }
+      url: { description: 'Geofabrik .osm.pbf URL', required: true }
+      bbox: { description: 'Bounding box or auto', required: false, default: auto }
+permissions: { contents: read }
+jobs:
+  area:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install osmium shapely pyproj
+      - name: Download
+        run: curl -sSfL --retry 8 --retry-all-errors --retry-delay 20 -o area.osm.pbf "${{ inputs.url }}" && ls -lh area.osm.pbf
+      - name: Build sections and route network
+        run: |
+          mkdir -p out
+          python tools/build.py area.osm.pbf "out/${{ inputs.name }}.json" --bbox="${{ inputs.bbox }}"
+          rm -f out/*-network.json
+          python tools/tile.py cut "out/${{ inputs.name }}.json" "tiles-${{ inputs.name }}"
+          du -sh "tiles-${{ inputs.name }}"
+      - uses: actions/upload-artifact@v4
+        with: { name: 'tiles-${{ inputs.name }}', path: 'tiles-${{ inputs.name }}', retention-days: 3 }

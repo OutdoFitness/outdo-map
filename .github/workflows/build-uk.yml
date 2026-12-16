@@ -103,6 +103,7 @@ jobs:
           echo '<!doctype html><title>Outdo map data</title><p>Map sections and route network for the Outdo app, built from OpenStreetMap data, (c) OpenStreetMap contributors, ODbL.</p>' > site/index.html
           du -sh site; ls site/tiles | wc -l
       - uses: actions/upload-pages-artifact@v3
-        with: { path: site }
+        with: { path: site, name: 'pages-${{ github.run_attempt }}' }
       - id: deploy
         uses: actions/deploy-pages@v4
+        with: { artifact_name: 'pages-${{ github.run_attempt }}' }
