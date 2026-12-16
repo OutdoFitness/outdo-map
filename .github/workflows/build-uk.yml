@@ -1,0 +1,108 @@
+name: Build UK map
+# Builds named 1 km / 1 mile sections and the route network for every UK county from
+# OpenStreetMap (Geofabrik extracts), cuts them into 0.1 degree tiles and publishes them on
+# GitHub Pages at https://outdofitness.github.io/outdo-map/tiles/<x>_<y>.json
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 3 1 * *'   # refresh from OpenStreetMap on the 1st of each month
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency: { group: pages, cancel-in-progress: false }
+jobs:
+  area:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        include:
+          - { name: bedfordshire, url: 'https://download.geofabrik.de/europe/united-kingdom/england/bedfordshire-latest.osm.pbf', bbox: auto }
+          - { name: berkshire, url: 'https://download.geofabrik.de/europe/united-kingdom/england/berkshire-latest.osm.pbf', bbox: auto }
+          - { name: bristol, url: 'https://download.geofabrik.de/europe/united-kingdom/england/bristol-latest.osm.pbf', bbox: auto }
+          - { name: buckinghamshire, url: 'https://download.geofabrik.de/europe/united-kingdom/england/buckinghamshire-latest.osm.pbf', bbox: auto }
+          - { name: cambridgeshire, url: 'https://download.geofabrik.de/europe/united-kingdom/england/cambridgeshire-latest.osm.pbf', bbox: auto }
+          - { name: cheshire, url: 'https://download.geofabrik.de/europe/united-kingdom/england/cheshire-latest.osm.pbf', bbox: auto }
+          - { name: cornwall, url: 'https://download.geofabrik.de/europe/united-kingdom/england/cornwall-latest.osm.pbf', bbox: auto }
+          - { name: cumbria, url: 'https://download.geofabrik.de/europe/united-kingdom/england/cumbria-latest.osm.pbf', bbox: auto }
+          - { name: derbyshire, url: 'https://download.geofabrik.de/europe/united-kingdom/england/derbyshire-latest.osm.pbf', bbox: auto }
+          - { name: devon, url: 'https://download.geofabrik.de/europe/united-kingdom/england/devon-latest.osm.pbf', bbox: auto }
+          - { name: dorset, url: 'https://download.geofabrik.de/europe/united-kingdom/england/dorset-latest.osm.pbf', bbox: auto }
+          - { name: durham, url: 'https://download.geofabrik.de/europe/united-kingdom/england/durham-latest.osm.pbf', bbox: auto }
+          - { name: east-sussex, url: 'https://download.geofabrik.de/europe/united-kingdom/england/east-sussex-latest.osm.pbf', bbox: auto }
+          - { name: east-yorkshire-with-hull, url: 'https://download.geofabrik.de/europe/united-kingdom/england/east-yorkshire-with-hull-latest.osm.pbf', bbox: auto }
+          - { name: essex, url: 'https://download.geofabrik.de/europe/united-kingdom/england/essex-latest.osm.pbf', bbox: auto }
+          - { name: gloucestershire, url: 'https://download.geofabrik.de/europe/united-kingdom/england/gloucestershire-latest.osm.pbf', bbox: auto }
+          - { name: greater-london, url: 'https://download.geofabrik.de/europe/united-kingdom/england/greater-london-latest.osm.pbf', bbox: auto }
+          - { name: greater-manchester, url: 'https://download.geofabrik.de/europe/united-kingdom/england/greater-manchester-latest.osm.pbf', bbox: auto }
+          - { name: hampshire, url: 'https://download.geofabrik.de/europe/united-kingdom/england/hampshire-latest.osm.pbf', bbox: auto }
+          - { name: herefordshire, url: 'https://download.geofabrik.de/europe/united-kingdom/england/herefordshire-latest.osm.pbf', bbox: auto }
+          - { name: hertfordshire, url: 'https://download.geofabrik.de/europe/united-kingdom/england/hertfordshire-latest.osm.pbf', bbox: auto }
+          - { name: isle-of-wight, url: 'https://download.geofabrik.de/europe/united-kingdom/england/isle-of-wight-latest.osm.pbf', bbox: auto }
+          - { name: kent, url: 'https://download.geofabrik.de/europe/united-kingdom/england/kent-latest.osm.pbf', bbox: auto }
+          - { name: lancashire, url: 'https://download.geofabrik.de/europe/united-kingdom/england/lancashire-latest.osm.pbf', bbox: auto }
+          - { name: leicestershire, url: 'https://download.geofabrik.de/europe/united-kingdom/england/leicestershire-latest.osm.pbf', bbox: auto }
+          - { name: lincolnshire, url: 'https://download.geofabrik.de/europe/united-kingdom/england/lincolnshire-latest.osm.pbf', bbox: auto }
+          - { name: merseyside, url: 'https://download.geofabrik.de/europe/united-kingdom/england/merseyside-latest.osm.pbf', bbox: auto }
+          - { name: norfolk, url: 'https://download.geofabrik.de/europe/united-kingdom/england/norfolk-latest.osm.pbf', bbox: auto }
+          - { name: north-yorkshire, url: 'https://download.geofabrik.de/europe/united-kingdom/england/north-yorkshire-latest.osm.pbf', bbox: auto }
+          - { name: northamptonshire, url: 'https://download.geofabrik.de/europe/united-kingdom/england/northamptonshire-latest.osm.pbf', bbox: auto }
+          - { name: northumberland, url: 'https://download.geofabrik.de/europe/united-kingdom/england/northumberland-latest.osm.pbf', bbox: auto }
+          - { name: nottinghamshire, url: 'https://download.geofabrik.de/europe/united-kingdom/england/nottinghamshire-latest.osm.pbf', bbox: auto }
+          - { name: oxfordshire, url: 'https://download.geofabrik.de/europe/united-kingdom/england/oxfordshire-latest.osm.pbf', bbox: auto }
+          - { name: rutland, url: 'https://download.geofabrik.de/europe/united-kingdom/england/rutland-latest.osm.pbf', bbox: auto }
+          - { name: shropshire, url: 'https://download.geofabrik.de/europe/united-kingdom/england/shropshire-latest.osm.pbf', bbox: auto }
+          - { name: somerset, url: 'https://download.geofabrik.de/europe/united-kingdom/england/somerset-latest.osm.pbf', bbox: auto }
+          - { name: south-yorkshire, url: 'https://download.geofabrik.de/europe/united-kingdom/england/south-yorkshire-latest.osm.pbf', bbox: auto }
+          - { name: staffordshire, url: 'https://download.geofabrik.de/europe/united-kingdom/england/staffordshire-latest.osm.pbf', bbox: auto }
+          - { name: suffolk, url: 'https://download.geofabrik.de/europe/united-kingdom/england/suffolk-latest.osm.pbf', bbox: auto }
+          - { name: surrey, url: 'https://download.geofabrik.de/europe/united-kingdom/england/surrey-latest.osm.pbf', bbox: auto }
+          - { name: tyne-and-wear, url: 'https://download.geofabrik.de/europe/united-kingdom/england/tyne-and-wear-latest.osm.pbf', bbox: auto }
+          - { name: warwickshire, url: 'https://download.geofabrik.de/europe/united-kingdom/england/warwickshire-latest.osm.pbf', bbox: auto }
+          - { name: west-midlands, url: 'https://download.geofabrik.de/europe/united-kingdom/england/west-midlands-latest.osm.pbf', bbox: auto }
+          - { name: west-sussex, url: 'https://download.geofabrik.de/europe/united-kingdom/england/west-sussex-latest.osm.pbf', bbox: auto }
+          - { name: west-yorkshire, url: 'https://download.geofabrik.de/europe/united-kingdom/england/west-yorkshire-latest.osm.pbf', bbox: auto }
+          - { name: wiltshire, url: 'https://download.geofabrik.de/europe/united-kingdom/england/wiltshire-latest.osm.pbf', bbox: auto }
+          - { name: worcestershire, url: 'https://download.geofabrik.de/europe/united-kingdom/england/worcestershire-latest.osm.pbf', bbox: auto }
+          - { name: scotland, url: 'https://download.geofabrik.de/europe/united-kingdom/scotland-latest.osm.pbf', bbox: auto }
+          - { name: wales, url: 'https://download.geofabrik.de/europe/united-kingdom/wales-latest.osm.pbf', bbox: auto }
+          - { name: northern-ireland, url: 'https://download.geofabrik.de/europe/ireland-and-northern-ireland-latest.osm.pbf', bbox: '-8.2,54.0,-5.4,55.35' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install osmium shapely pyproj
+      - name: Download
+        run: curl -sSfL --retry 3 -o area.osm.pbf "${{ matrix.url }}" && ls -lh area.osm.pbf
+      - name: Build sections and route network
+        run: |
+          mkdir -p out
+          python tools/build.py area.osm.pbf "out/${{ matrix.name }}.json" --bbox "${{ matrix.bbox }}"
+          rm -f out/*-network.json
+          python tools/tile.py cut "out/${{ matrix.name }}.json" "tiles-${{ matrix.name }}"
+          du -sh "tiles-${{ matrix.name }}"
+      - uses: actions/upload-artifact@v4
+        with: { name: 'tiles-${{ matrix.name }}', path: 'tiles-${{ matrix.name }}', retention-days: 3 }
+  publish:
+    needs: area
+    if: always()
+    runs-on: ubuntu-latest
+    environment: { name: github-pages, url: '${{ steps.deploy.outputs.page_url }}' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - uses: actions/download-artifact@v4
+        with: { path: parts, pattern: 'tiles-*' }
+      - name: Merge tiles
+        run: |
+          python tools/tile.py merge site/tiles parts/*
+          cp README.md site/ 2>/dev/null || true
+          echo '<!doctype html><title>Outdo map data</title><p>Map sections and route network for the Outdo app, built from OpenStreetMap data, (c) OpenStreetMap contributors, ODbL.</p>' > site/index.html
+          du -sh site; ls site/tiles | wc -l
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: site }
+      - id: deploy
+        uses: actions/deploy-pages@v4
