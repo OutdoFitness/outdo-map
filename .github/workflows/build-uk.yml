@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      max-parallel: 20
+      max-parallel: 4
       matrix:
         include:
           - { name: bedfordshire, url: 'https://download.geofabrik.de/europe/united-kingdom/england/bedfordshire-latest.osm.pbf', bbox: auto }
@@ -75,11 +75,11 @@ jobs:
         with: { python-version: '3.12' }
       - run: pip install osmium shapely pyproj
       - name: Download
-        run: curl -sSfL --retry 3 -o area.osm.pbf "${{ matrix.url }}" && ls -lh area.osm.pbf
+        run: curl -sSfL --retry 8 --retry-all-errors --retry-delay 20 -o area.osm.pbf "${{ matrix.url }}" && ls -lh area.osm.pbf
       - name: Build sections and route network
         run: |
           mkdir -p out
-          python tools/build.py area.osm.pbf "out/${{ matrix.name }}.json" --bbox "${{ matrix.bbox }}"
+          python tools/build.py area.osm.pbf "out/${{ matrix.name }}.json" --bbox="${{ matrix.bbox }}"
           rm -f out/*-network.json
           python tools/tile.py cut "out/${{ matrix.name }}.json" "tiles-${{ matrix.name }}"
           du -sh "tiles-${{ matrix.name }}"
