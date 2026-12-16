@@ -1,0 +1,73 @@
+name: Finish UK map
+# Builds the areas that failed in a "Build UK map" run (usually Geofabrik download limits),
+# two at a time with patient retries, then publishes everything together. Publishes only if
+# every listed area built, so the live map is never left with holes.
+on:
+  workflow_dispatch:
+    inputs:
+      names: { description: 'Space-separated area names to build', required: true }
+      base_run: { description: 'Run id holding the other areas tiles-* artifacts', required: true }
+permissions: { contents: read, pages: write, id-token: write, actions: read }
+concurrency: { group: pages, cancel-in-progress: false }
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs: { matrix: '${{ steps.m.outputs.matrix }}' }
+    steps:
+      - uses: actions/checkout@v4
+      - id: m
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, re
+          want = "${{ inputs.names }}".split()
+          rows = re.findall(r"\{ name: ([a-z-]+), url: '([^']+)', bbox: ([^ }]+) \}", open('.github/workflows/build-uk.yml').read())
+          inc = [{'name': n, 'url': u, 'bbox': b} for n, u, b in rows if n in want]
+          print('matrix=' + json.dumps({'include': inc}))
+          PY
+  area:
+    needs: plan
+    runs-on: ubuntu-latest
+    strategy: { fail-fast: false, max-parallel: 2, matrix: '${{ fromJson(needs.plan.outputs.matrix) }}' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install osmium shapely pyproj
+      - name: Download
+        run: curl -sSfL --retry 20 --retry-all-errors --retry-delay 60 -o area.osm.pbf "${{ matrix.url }}" && ls -lh area.osm.pbf
+      - name: Build
+        run: |
+          mkdir -p out
+          python tools/build.py area.osm.pbf "out/${{ matrix.name }}.json" --bbox="${{ matrix.bbox }}"
+          rm -f out/*-network.json
+          python tools/tile.py cut "out/${{ matrix.name }}.json" "tiles-${{ matrix.name }}"
+      - uses: actions/upload-artifact@v4
+        with: { name: 'tiles-${{ matrix.name }}', path: 'tiles-${{ matrix.name }}', retention-days: 3 }
+  publish:
+    needs: area
+    runs-on: ubuntu-latest
+    environment: { name: github-pages, url: '${{ steps.deploy.outputs.page_url }}' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Download all area tiles
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          mkdir -p parts
+          for id in ${{ inputs.base_run }} ${{ github.run_id }}; do
+            for a in $(gh api "repos/${{ github.repository }}/actions/runs/$id/artifacts?per_page=100" --jq '.artifacts[]|select(.name|startswith("tiles-"))|.name'); do
+              rm -rf "parts/$a"; gh run download "$id" -R "${{ github.repository }}" -n "$a" -D "parts/$a"
+            done
+          done
+          echo "areas: $(ls parts | wc -l)"
+      - name: Merge tiles
+        run: |
+          python tools/tile.py merge site/tiles parts/*
+          echo '<!doctype html><title>Outdo map data</title><p>Map sections and route network for the Outdo app, built from OpenStreetMap data, (c) OpenStreetMap contributors, ODbL.</p>' > site/index.html
+          ls site/tiles | wc -l
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: site, name: 'pages-finish-${{ github.run_attempt }}' }
+      - id: deploy
+        uses: actions/deploy-pages@v4
+        with: { artifact_name: 'pages-finish-${{ github.run_attempt }}' }
