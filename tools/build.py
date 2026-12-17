@@ -12,7 +12,9 @@ How it works
    become short sections; shorter ones join the section before. Closed strokes also become loops.
 5. Paths: every stroke is a named path; every junction-to-junction piece (graph edge) belongs
    to one path, so every metre walked can be credited to a path.
-5. Write GeoJSON with stable ids.
+6. Side-by-side twins (a pavement next to its road, two prom paths within 15 m running the same
+   way) are merged: the shorter has no sections, and walking it counts for the longer path.
+7. Write GeoJSON with stable ids.
 
 Usage: python build.py input.osm.pbf output.geojson --bbox minlon,minlat,maxlon,maxlat
 """
@@ -252,6 +254,73 @@ def join_short(strokes, short=300.0):
             changed = True
     return list(items.values())
 
+TWIN_DIST = 15.0     # paths this close and running the same way are the same route (e.g. pavement + road, two prom paths)
+TWIN_SHARE = 0.7     # ...when at least this much of the shorter one runs alongside longer ones
+TWIN_ANGLE = 30.0
+
+
+def find_twins(strokes, step=10.0):
+    """Side-by-side duplicates. OpenStreetMap often maps a pavement, cycle path or second
+    promenade path right next to a road or path. Treat the shorter one as a twin of the longer:
+    it gets no sections of its own, and walking it counts for the longer path.
+    Returns {twin_index: main_index}."""
+    import numpy as np
+    import shapely
+    geoms = [LineString(c) for c, _, _, _ in strokes]
+    lens = np.array([g.length for g in geoms])
+    tree = shapely.STRtree(geoms)
+    pts, owner, ahead = [], [], []
+    for i, g in enumerate(geoms):
+        L = g.length
+        if L < 20:
+            continue
+        for d in np.arange(step / 2, L, step):
+            pts.append(g.interpolate(d)); ahead.append(g.interpolate(min(L, d + 5))); owner.append(i)
+    if not pts:
+        return {}
+    pts = np.array(pts, dtype=object); ahead = np.array(ahead, dtype=object); owner = np.array(owner)
+    pi, gi = tree.query(pts, predicate='dwithin', distance=TWIN_DIST)
+    keep = (gi != owner[pi]) & ((lens[gi] > lens[owner[pi]]) | ((lens[gi] == lens[owner[pi]]) & (gi < owner[pi])))
+    pi, gi = pi[keep], gi[keep]
+    if len(pi) == 0:
+        return {}
+    # Same direction? Compare the twin's heading with the other line's heading at the nearest spot.
+    other = np.array(geoms, dtype=object)[gi]
+    at = shapely.line_locate_point(other, pts[pi])
+    p0 = shapely.line_interpolate_point(other, at)
+    p1 = shapely.line_interpolate_point(other, np.minimum(at + 5, lens[gi]))
+    ax, ay = shapely.get_x(pts[pi]), shapely.get_y(pts[pi])
+    bx, by = shapely.get_x(ahead[pi]), shapely.get_y(ahead[pi])
+    h1 = np.degrees(np.arctan2(bx - ax, by - ay))
+    h2 = np.degrees(np.arctan2(shapely.get_x(p1) - shapely.get_x(p0), shapely.get_y(p1) - shapely.get_y(p0)))
+    diff = np.abs((h1 - h2 + 180) % 360 - 180)
+    par = np.minimum(diff, 180 - diff) <= TWIN_ANGLE
+    pi, gi = pi[par], gi[par]
+    # Per sample point: covered if any longer parallel line is alongside; vote for the main line.
+    covered = defaultdict(set)
+    votes = defaultdict(lambda: defaultdict(int))
+    for p, g in zip(pi.tolist(), gi.tolist()):
+        o = int(owner[p])
+        if p not in covered[o]:
+            covered[o].add(p)
+            votes[o][g] += 1
+    total = defaultdict(int)
+    for o in owner.tolist():
+        total[o] += 1
+    twins = {}
+    for o, ps in covered.items():
+        if len(ps) >= TWIN_SHARE * total[o]:
+            twins[o] = max(votes[o].items(), key=lambda kv: kv[1])[0]
+    # Follow chains (a twin of a twin) to the line that stays.
+    for o in list(twins):
+        seen = {o}
+        m = twins[o]
+        while m in twins and m not in seen:
+            seen.add(m); m = twins[m]
+        twins[o] = m
+    return twins
+
+
 def nearest_place(lon, lat, grid, cell=0.05):
     # Closest named place within about 4 km, preferring local names (suburb, village) when they are close.
     best, best_score = None, None
@@ -322,7 +391,7 @@ def cut_points(L, junctions, step, has_junction_cuts=True):
     return pieces
 
 
-def segments(strokes, bbox):
+def segments(strokes, bbox, skip=()):
     """Cover every walkable stroke with sections built from whole junction-to-junction pieces
     (about 1 km or 1 mile each), plus loops for closed circuits (which may overlap)."""
     feats = []
@@ -345,7 +414,9 @@ def segments(strokes, bbox):
             'geometry': {'type': 'LineString', 'coordinates': [[round(a, 5), round(b, 5)] for a, b in wgs]},
         })
 
-    for coords, name, kind, edges in strokes:
+    for si, (coords, name, kind, edges) in enumerate(strokes):
+        if si in skip:
+            continue  # side-by-side twin of a longer path: no sections of its own
         line = LineString(coords)
         L = line.length
         # junction positions along the stroke, measured from its first point
@@ -398,7 +469,9 @@ if __name__ == '__main__':
     print(f'short_strokes_joined={before - len(st)}', file=sys.stderr)
     lens = sorted((LineString(c).length for c, _, _, _ in st), reverse=True)
     print(f'network_km={sum(lens)/1000:.0f} strokes_over_1km={sum(1 for l in lens if l>=1000)} km_in_long_strokes={sum(l for l in lens if l>=1000)/1000:.0f} median_stroke_m={lens[len(lens)//2]:.0f}', file=sys.stderr)
-    fs = segments(st, bbox)
+    twins = find_twins(st)
+    print(f'twins={len(twins)} twin_km={sum(LineString(st[i][0]).length for i in twins) / 1000:.0f}', file=sys.stderr)
+    fs = segments(st, bbox, set(twins))
     name_sections(fs, places)
     import os; os.makedirs(os.path.dirname(a.out) or '.', exist_ok=True)
     json.dump({'type': 'FeatureCollection', 'features': fs}, open(a.out, 'w'), separators=(',', ':'))
@@ -418,7 +491,7 @@ if __name__ == '__main__':
     edge_path = {}
     for pi, (_, _, _, edges) in enumerate(st):
         for ei, _ in edges:
-            edge_path[ei] = pi
+            edge_path[ei] = twins.get(pi, pi)  # walking a twin counts for the main path
     node_ix, nodes, gedges = {}, [], []
     def nix(osm_id, x, y):
         if osm_id not in node_ix:
@@ -439,9 +512,9 @@ if __name__ == '__main__':
     print(f'graph_nodes={len(nodes)} graph_edges={len(gedges)}', file=sys.stderr)
     km = sum(1 for f in fs if f['properties']['unit'] == 'km'); mi = len(fs) - km
     print(f'strokes={len(st)} km_segments={km} mile_segments={mi} bytes={len(json.dumps(fs))}', file=sys.stderr)
-    net_km = sum(LineString(c).length for c, _, _, _ in st) / 1000
+    net_km = sum(LineString(c).length for i, (c, _, _, _) in enumerate(st) if i not in twins) / 1000
     cov_km = sum(f['properties']['length_m'] for f in fs if f['properties']['unit'] == 'km' and f['properties']['kind'] != 'loop') / 1000
     loops = sum(1 for f in fs if f['properties']['unit'] == 'km' and f['properties']['kind'] == 'loop')
-    left = [LineString(c).length for c, _, _, _ in st if LineString(c).length < MIN_ALONE]
+    left = [LineString(c).length for i, (c, _, _, _) in enumerate(st) if i not in twins and LineString(c).length < MIN_ALONE]
     print(f'uncovered_short_strokes={len(left)} km={sum(left) / 1000:.0f} under_50m_km={sum(x for x in left if x < 50) / 1000:.0f}', file=sys.stderr)
     print(f'coverage_km={cov_km:.0f} of network_km={net_km:.0f} ({100 * cov_km / max(net_km, 1):.0f}%) loops={loops}', file=sys.stderr)
