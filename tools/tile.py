@@ -121,7 +121,7 @@ def merge(out_dir, in_dirs):
         json.dump(merged, open(os.path.join(out_dir, name), 'w'), separators=(',', ':'))
         x, y = name[:-5].split('_')
         index.append([int(x), int(y), len(merged['s'])])
-    json.dump({'v': 1, 'tile_deg': 0.1, 'tiles': index}, open(os.path.join(out_dir, 'index.json'), 'w'), separators=(',', ':'))
+    json.dump({'v': 1, 'built': __import__('datetime').datetime.utcnow().strftime('%Y-%m-%d %H:%M'), 'tile_deg': 0.1, 'tiles': index}, open(os.path.join(out_dir, 'index.json'), 'w'), separators=(',', ':'))
     print(f'merged {len(names)} tiles', file=sys.stderr)
 
 
