@@ -1,0 +1,102 @@
+name: Build member cities
+# Outside the UK, map sections are built a city at a time as members sign up (Jared, 22 Dec 2026).
+# Every night: find cities members have picked in the US, Canada and Ireland that have no sections yet,
+# build up to 3, keep their tiles in cities/<slug>/ (so the monthly UK rebuild includes them), and
+# publish them alongside everything already live.
+on:
+  schedule: [{ cron: '30 2 * * *' }]
+  workflow_dispatch:
+    inputs:
+      limit: { description: 'Most cities to build this run', required: false, default: '3' }
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+concurrency: { group: pages, cancel-in-progress: false }
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs: { todo: '${{ steps.todo.outputs.todo }}' }
+    steps:
+      - uses: actions/checkout@v4
+      - id: todo
+        run: echo "todo=$(python3 tools/cities.py ${{ inputs.limit || 3 }})" >> "$GITHUB_OUTPUT"
+      - run: echo '${{ steps.todo.outputs.todo }}'
+  build:
+    needs: plan
+    if: needs.plan.outputs.todo != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix: { city: '${{ fromJson(needs.plan.outputs.todo) }}' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install osmium shapely pyproj
+      - name: Download extract and cut the city out
+        run: |
+          sudo apt-get install -y -qq osmium-tool >/dev/null
+          curl -sSfL --retry 8 --retry-all-errors --retry-delay 20 -o region.osm.pbf "${{ matrix.city.pbf }}"
+          osmium extract -b "${{ matrix.city.bbox }}" region.osm.pbf -o city.osm.pbf --overwrite
+          ls -lh region.osm.pbf city.osm.pbf
+      - name: Build sections and route network
+        env: { CITY_NAME: '${{ matrix.city.name }}' }
+        run: |
+          mkdir -p out
+          python tools/build.py city.osm.pbf "out/${{ matrix.city.slug }}.json" --bbox="${{ matrix.city.bbox }}"
+          rm -f out/*-network.json
+          python tools/tile.py cut "out/${{ matrix.city.slug }}.json" "cities/${{ matrix.city.slug }}"
+          python3 -c "import json,os;open('cities/${{ matrix.city.slug }}/.name','w').write(json.dumps(os.environ['CITY_NAME']))"
+          du -sh "cities/${{ matrix.city.slug }}"
+      - uses: actions/upload-artifact@v4
+        with: { name: 'city-${{ matrix.city.slug }}', path: 'cities/${{ matrix.city.slug }}', include-hidden-files: true, retention-days: 3 }
+  publish:
+    needs: [plan, build]
+    if: always() && needs.plan.outputs.todo != '[]'
+    runs-on: ubuntu-latest
+    environment: { name: github-pages, url: '${{ steps.deploy.outputs.page_url }}' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - uses: actions/download-artifact@v4
+        with: { pattern: 'city-*', path: new }
+      - name: Keep the new cities in the repo
+        run: |
+          mkdir -p cities
+          for d in new/city-*; do [ -d "$d" ] || continue; s="${d#new/city-}"; rm -rf "cities/$s"; cp -r "$d" "cities/$s"; done
+          python3 - <<'PY'
+          import json, os
+          built = set(json.load(open('built-cities.json')))
+          for s in os.listdir('cities'):
+              p = os.path.join('cities', s, '.name')
+              if os.path.exists(p):
+                  built.add(json.loads(open(p).read()))
+          json.dump(sorted(built), open('built-cities.json', 'w'), indent=0)
+          print(len(built), 'cities built')
+          PY
+      - name: Download the live map
+        run: |
+          mkdir -p live
+          curl -sSfL https://outdofitness.github.io/outdo-map/tiles/index.json -o live/index.json
+          python3 -c "import json;[print(f'{t[0]}_{t[1]}.json') for t in json.load(open('live/index.json'))['tiles']]" > live/list.txt
+          wc -l live/list.txt
+          cd live && xargs -P 16 -I{} curl -sSfL --retry 4 -o {} https://outdofitness.github.io/outdo-map/tiles/{} < list.txt && rm list.txt index.json && ls | wc -l
+      - name: Merge
+        run: |
+          python tools/tile.py merge site/tiles live $(ls -d new/city-* 2>/dev/null)
+          cp README.md site/ 2>/dev/null || true
+          echo '<!doctype html><title>Outdo map data</title><p>Map sections and route network for the Outdo app, built from OpenStreetMap data, (c) OpenStreetMap contributors, ODbL.</p>' > site/index.html
+          ls site/tiles | wc -l
+      - name: Save built cities
+        run: |
+          git config user.name "Outdo map bot"; git config user.email "hello@joinoutdo.com"
+          git add cities built-cities.json
+          git commit -m "Map: built member cities" || echo "nothing new"
+          git push
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: site }
+      - id: deploy
+        uses: actions/deploy-pages@v4
