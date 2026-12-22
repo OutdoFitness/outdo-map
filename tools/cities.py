@@ -33,7 +33,14 @@ def main(limit):
     places = json.load(open('tools/places.json'))
     built = set(json.load(open('built-cities.json')))
     todo = []
+    # Ireland is small enough to do whole, like the UK: as soon as one member there joins, build the
+    # whole island and keep only the tiles the UK map doesn't already cover (Northern Ireland).
+    if 'ireland' not in built and any(places.get(n, [0, 0, '', ''])[3] == 'IE' for n in wanted):
+        todo.append({'name': 'ireland', 'slug': 'ireland', 'pbf': f'{GEOFABRIK}/europe/ireland-and-northern-ireland-latest.osm.pbf',
+                     'bbox': '-10.70,51.35,-5.90,55.45'})
     for name in sorted(wanted):
+        if places.get(name, [0, 0, '', ''])[3] == 'IE':
+            continue  # covered by the whole-Ireland build
         if name in built or name not in places:
             continue
         lat, lon, region, country = places[name]

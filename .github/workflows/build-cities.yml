@@ -84,6 +84,9 @@ jobs:
           python3 -c "import json;[print(f'{t[0]}_{t[1]}.json') for t in json.load(open('live/index.json'))['tiles']]" > live/list.txt
           wc -l live/list.txt
           cd live && xargs -P 16 -I{} curl -sSfL --retry 4 -o {} https://outdofitness.github.io/outdo-map/tiles/{} < list.txt && rm list.txt index.json && ls | wc -l
+      - name: Leave the UK's own tiles alone (Northern Ireland is already in the UK map)
+        run: |
+          if [ -d new/city-ireland ]; then for f in live/*.json; do rm -f "new/city-ireland/$(basename "$f")" "cities/ireland/$(basename "$f")"; done; fi
       - name: Merge
         run: |
           python tools/tile.py merge site/tiles live $(ls -d new/city-* 2>/dev/null)
